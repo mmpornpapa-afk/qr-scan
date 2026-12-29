@@ -16,6 +16,8 @@
   #result.ok { background: #15803d; }
   #result.duplicate { background: #b45309; }
   #result.error { background: #b91c1c; }
+  #result.flash { animation: flash .5s; }
+  @keyframes flash { from { filter: brightness(2.2); transform: scale(1.03); } }
   .row { display: flex; gap: 8px; margin-top: 10px; }
   .row button { width: auto; margin: 0; }
   #save { background: #15803d; }
@@ -50,9 +52,30 @@
 <script>
 const $ = id => document.getElementById(id);
 
+// กะพริบทุกครั้ง ข้อความเดิมซ้ำก็ยังเห็นว่าเครื่องตอบสนอง
 function show(cls, text) {
-  $('result').className = cls;
-  $('result').textContent = text;
+  const box = $('result');
+  box.className = '';
+  box.textContent = text;
+  void box.offsetWidth;
+  box.className = cls + ' flash';
+}
+
+// ปุ่มแตะสองครั้งแทน confirm() ซึ่งทำให้กล้องค้างในมือถือบางรุ่น
+function twoTap(button, question, action) {
+  const label = button.textContent;
+  let timer = 0;
+  button.onclick = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = 0;
+      button.textContent = label;
+      action();
+    } else {
+      button.textContent = question;
+      timer = setTimeout(() => { timer = 0; button.textContent = label; }, 3000);
+    }
+  };
 }
 
 let items = [];
@@ -81,12 +104,12 @@ function render() {
     text.append(time);
     const del = document.createElement('button');
     del.textContent = 'ลบ';
-    del.onclick = () => {
-      if (!confirm('ลบ ' + item.code + ' ?')) return;
+    twoTap(del, 'ยืนยันลบ', () => {
       items.splice(items.indexOf(item), 1);
       persist();
       render();
-    };
+      show('', `ลบแล้ว ${item.code}\nพร้อมสแกนต่อ`);
+    });
     li.append(text, del);
     return li;
   }));
@@ -100,7 +123,7 @@ function beep(ok) {
   g.gain.value = 0.2;
   o.connect(g); g.connect(audio.destination);
   o.start(); o.stop(audio.currentTime + (ok ? 0.12 : 0.4));
-  if (navigator.vibrate) navigator.vibrate(ok ? 80 : [200, 80, 200]);
+  try { if (navigator.vibrate) navigator.vibrate(ok ? 80 : [200, 80, 200]); } catch {}
 }
 addEventListener('pointerdown', () => {
   const AC = window.AudioContext || window.webkitAudioContext;
@@ -143,35 +166,57 @@ function decode(source, w, h, max) {
 
 let lastCode = '', lastSeen = 0;
 function tick() {
-  const v = $('video');
-  if (v.videoWidth && !document.hidden) {
-    const code = decode(v, v.videoWidth, v.videoHeight, 800);
-    if (code) {
-      const now = Date.now();
-      if (code !== lastCode || now - lastSeen > 3000) add(code);
-      lastCode = code;
-      lastSeen = now;
+  try {
+    const v = $('video');
+    if (v.videoWidth && !document.hidden) {
+      const code = decode(v, v.videoWidth, v.videoHeight, 800);
+      if (code) {
+        const now = Date.now();
+        // QR เดิมต้องพ้นกล้อง 1.5 วินาทีก่อนนับเป็นการยิงครั้งใหม่
+        if (code !== lastCode || now - lastSeen > 1500) add(code);
+        lastCode = code;
+        lastSeen = now;
+      }
     }
+  } catch (e) {
+    show('error', 'อ่านภาพผิดพลาด: ' + e.message);
+  } finally {
+    setTimeout(tick, 150);  // ต้องสแกนต่อเสมอ แม้รอบนี้ผิดพลาด
   }
-  setTimeout(tick, 150);
 }
 
-$('start').onclick = async () => {
+let stream = null, opening = false, frameTime = -1, frameSeen = 0;
+async function openCamera() {
+  if (opening) return;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     return show('error', 'เปิดกล้องสดไม่ได้ ใช้ปุ่มถ่ายรูป QR แทน');
   }
+  opening = true;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
     $('video').srcObject = stream;
     $('video').style.display = 'block';
-    $('start').style.display = 'none';
+    $('start').textContent = 'เปิดกล้องใหม่ (ถ้าภาพค้าง)';
     await $('video').play();
-    stream.getVideoTracks()[0].onended = () => location.reload();
-    tick();
+    frameSeen = Date.now();
   } catch (e) {
     show('error', 'เปิดกล้องไม่ได้: ' + e.name + '\nอนุญาตการใช้กล้อง หรือใช้ปุ่มถ่ายรูป QR');
+  } finally {
+    opening = false;
   }
-};
+}
+$('start').onclick = openCamera;
+
+// ภาพนิ่งหรือกล้องถูกปิดโดยระบบ: เล่นต่อหรือเปิดใหม่เอง ไม่ต้องโหลดหน้าใหม่
+setInterval(() => {
+  if (!stream || opening || document.hidden) { frameSeen = Date.now(); return; }
+  const v = $('video');
+  if (v.paused) v.play().catch(() => {});
+  if (v.currentTime !== frameTime) { frameTime = v.currentTime; frameSeen = Date.now(); }
+  if (Date.now() - frameSeen > 3000 || stream.getVideoTracks()[0].readyState === 'ended') openCamera();
+}, 1000);
+tick();
 
 $('photo').onchange = () => {
   const file = $('photo').files[0];
@@ -304,13 +349,12 @@ $('copy').onclick = async () => {
   } catch { show('error', 'คัดลอกไม่ได้ ใช้ปุ่มดาวน์โหลดแทน'); }
 };
 
-$('clear').onclick = () => {
-  if (!items.length || !confirm(`ล้าง ${items.length} รายการ? ทำแล้วกู้คืนไม่ได้`)) return;
+twoTap($('clear'), 'แตะอีกครั้งเพื่อล้างทั้งหมด (กู้คืนไม่ได้)', () => {
   items = [];
   persist();
   render();
-  show('', 'พร้อมสแกน');
-};
+  show('', 'ล้างแล้ว พร้อมสแกน');
+});
 
 render();
 </script>
