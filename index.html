@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>ยิง QR Invoice</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px; font-family: system-ui, "Leelawadee UI", sans-serif; background: #111827; color: #f9fafb; }
+  input, button, .filebtn { font-size: 17px; border-radius: 10px; border: 0; padding: 12px; width: 100%; }
+  input { background: #fff; color: #111; }
+  button, .filebtn { background: #2563eb; color: #fff; font-weight: 600; margin-top: 8px; display: block; text-align: center; }
+  video { width: 100%; max-height: 45vh; object-fit: cover; border-radius: 12px; background: #000; margin-top: 8px; display: none; }
+  #result { margin-top: 10px; padding: 14px; border-radius: 12px; background: #374151; white-space: pre-line; overflow-wrap: anywhere; font-size: 18px; }
+  #result.ok { background: #15803d; }
+  #result.duplicate { background: #b45309; }
+  #result.error { background: #b91c1c; }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  .row button { width: auto; margin: 0; }
+  #save { background: #15803d; }
+  #clear { background: #4b5563; margin-top: 24px; }
+  ol { list-style: none; padding: 0; }
+  li { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid #374151; overflow-wrap: anywhere; }
+  li small { display: block; color: #9ca3af; }
+  li button { width: auto; margin: 0; padding: 6px 12px; background: #4b5563; font-size: 14px; }
+</style>
+</head>
+<body>
+  <input id="scanner" placeholder="ชื่อผู้สแกน" maxlength="50">
+  <video id="video" playsinline muted autoplay></video>
+  <button id="start">เปิดกล้องสแกน</button>
+  <div id="result">พร้อมสแกน</div>
+  <label class="filebtn">ถ่ายรูป QR (ใช้เมื่อเปิดกล้องไม่ได้)
+    <input id="photo" type="file" accept="image/*" capture="environment" hidden>
+  </label>
+  <form class="row" id="manual">
+    <input id="code" placeholder="พิมพ์เลข Invoice">
+    <button>เพิ่ม</button>
+  </form>
+
+  <h3>รายการในมือถือ: <span id="count">0</span></h3>
+  <button id="save">ดาวน์โหลดไฟล์ Excel</button>
+  <button id="share" hidden>แชร์ไฟล์</button>
+  <ol id="list"></ol>
+  <button id="clear">ล้างรายการ (หลังนำเข้าคอมแล้ว)</button>
+
+<script src="jsQR.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+
+function show(cls, text) {
+  $('result').className = cls;
+  $('result').textContent = text;
+}
+
+let items = [];
+try {
+  items = JSON.parse(localStorage.getItem('items')) || [];
+  $('scanner').value = localStorage.getItem('scanner') || '';
+} catch {}
+$('scanner').onchange = () => { try { localStorage.setItem('scanner', $('scanner').value); } catch {} };
+
+function persist() {
+  try { localStorage.setItem('items', JSON.stringify(items)); }
+  catch { show('error', 'มือถือไม่ยอมเก็บข้อมูล (โหมดส่วนตัว?) ดาวน์โหลดไฟล์ก่อนปิดหน้านี้'); }
+}
+
+const pad = n => String(n).padStart(2, '0');
+const format = d => `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+
+function render() {
+  $('count').textContent = items.length;
+  $('list').replaceChildren(...items.slice().reverse().map(item => {
+    const li = document.createElement('li');
+    const text = document.createElement('div');
+    text.textContent = item.code;
+    const time = document.createElement('small');
+    time.textContent = `${format(new Date(item.at))}  ${item.scanner}`;
+    text.append(time);
+    const del = document.createElement('button');
+    del.textContent = 'ลบ';
+    del.onclick = () => {
+      if (!confirm('ลบ ' + item.code + ' ?')) return;
+      items.splice(items.indexOf(item), 1);
+      persist();
+      render();
+    };
+    li.append(text, del);
+    return li;
+  }));
+}
+
+let audio;
+function beep(ok) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.frequency.value = ok ? 1200 : 300;
+  g.gain.value = 0.2;
+  o.connect(g); g.connect(audio.destination);
+  o.start(); o.stop(audio.currentTime + (ok ? 0.12 : 0.4));
+  if (navigator.vibrate) navigator.vibrate(ok ? 80 : [200, 80, 200]);
+}
+addEventListener('pointerdown', () => {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!audio && AC) audio = new AC();
+  if (audio && audio.state === 'suspended') audio.resume();
+});
+
+function add(code) {
+  code = code.trim();
+  const old = items.find(i => i.code === code);
+  if (old) {
+    show('duplicate', `สแกนซ้ำ\n${code}\nเคยยิงเมื่อ ${format(new Date(old.at))}`);
+    beep(false);
+    return;
+  }
+  items.push({ code, at: Date.now(), scanner: $('scanner').value.trim() });
+  show('ok', `บันทึกแล้ว (${items.length})\n${code}`);
+  persist();
+  render();
+  beep(true);
+}
+
+// ---------- กล้อง ----------
+const canvas = document.createElement('canvas');
+const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+function decode(source, w, h, max) {
+  const scale = Math.min(1, max / Math.max(w, h));
+  canvas.width = Math.round(w * scale);
+  canvas.height = Math.round(h * scale);
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const hit = jsQR(img.data, img.width, img.height);
+  return hit && hit.data.trim() ? hit.data : null;
+}
+
+let lastCode = '', lastSeen = 0;
+function tick() {
+  const v = $('video');
+  if (v.videoWidth && !document.hidden) {
+    const code = decode(v, v.videoWidth, v.videoHeight, 800);
+    if (code) {
+      const now = Date.now();
+      if (code !== lastCode || now - lastSeen > 3000) add(code);
+      lastCode = code;
+      lastSeen = now;
+    }
+  }
+  setTimeout(tick, 150);
+}
+
+$('start').onclick = async () => {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    return show('error', 'เปิดกล้องสดไม่ได้ ใช้ปุ่มถ่ายรูป QR แทน');
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    $('video').srcObject = stream;
+    $('video').style.display = 'block';
+    $('start').style.display = 'none';
+    await $('video').play();
+    stream.getVideoTracks()[0].onended = () => location.reload();
+    tick();
+  } catch (e) {
+    show('error', 'เปิดกล้องไม่ได้: ' + e.name + '\nอนุญาตการใช้กล้อง หรือใช้ปุ่มถ่ายรูป QR');
+  }
+};
+
+$('photo').onchange = () => {
+  const file = $('photo').files[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    const code = decode(img, img.naturalWidth, img.naturalHeight, 1600);
+    URL.revokeObjectURL(img.src);
+    if (code) add(code);
+    else show('error', 'อ่าน QR จากรูปไม่ได้ ถ่ายใหม่ให้ชัดและใกล้ขึ้น');
+  };
+  img.src = URL.createObjectURL(file);
+  $('photo').value = '';
+};
+
+$('manual').onsubmit = e => {
+  e.preventDefault();
+  if ($('code').value.trim()) add($('code').value);
+  $('code').value = '';
+};
+
+// ---------- สร้างไฟล์ .xlsx ในมือถือ (ไม่ส่งข้อมูลออกไปไหน) ----------
+const crcTable = Array.from({ length: 256 }, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (const b of bytes) c = crcTable[(c ^ b) & 255] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+function zip(files) {
+  const enc = new TextEncoder(), parts = [], central = [];
+  let offset = 0;
+  const header = (size, fields) => {
+    const view = new DataView(new ArrayBuffer(size));
+    let p = 0;
+    for (const [value, width] of fields) {
+      width === 2 ? view.setUint16(p, value, true) : view.setUint32(p, value, true);
+      p += width;
+    }
+    return new Uint8Array(view.buffer);
+  };
+  for (const [name, text] of files) {
+    const n = enc.encode(name), data = enc.encode(text);
+    const common = [[20, 2], [0x800, 2], [0, 2], [0, 2], [0x21, 2], [crc32(data), 4], [data.length, 4], [data.length, 4], [n.length, 2], [0, 2]];
+    const local = header(30, [[0x04034B50, 4], ...common]);
+    central.push(header(46, [[0x02014B50, 4], [20, 2], ...common, [0, 2], [0, 2], [0, 2], [0, 4], [offset, 4]]), n);
+    parts.push(local, n, data);
+    offset += local.length + n.length + data.length;
+  }
+  const size = central.reduce((s, c) => s + c.length, 0);
+  const end = header(22, [[0x06054B50, 4], [0, 2], [0, 2], [files.length, 2], [files.length, 2], [size, 4], [offset, 4], [0, 2]]);
+  return new Blob([...parts, ...central, end], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+
+const xml = s => s.replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, ' ')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const textCell = s => `<c t="inlineStr"><is><t xml:space="preserve">${xml(s)}</t></is></c>`;
+// เวลาแบบ Excel = จำนวนวันนับจาก 1899-12-30 ตามเวลาท้องถิ่นของมือถือ
+const dateCell = ms => `<c s="1"><v>${(ms - new Date(ms).getTimezoneOffset() * 60000) / 86400000 + 25569}</v></c>`;
+
+function makeXlsx() {
+  const rows = [`<row>${['Invoice No.', 'Time stamp', 'Scanner'].map(textCell).join('')}</row>`,
+    ...items.map(i => `<row>${textCell(i.code)}${dateCell(i.at)}${textCell(i.scanner)}</row>`)].join('');
+  const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const pkg = 'http://schemas.openxmlformats.org/package/2006';
+  const type = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
+  return zip([
+    ['[Content_Types].xml', `${head}<Types xmlns="${pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${type}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${type}.styles+xml"/></Types>`],
+    ['_rels/.rels', `${head}<Relationships xmlns="${pkg}/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', `${head}<workbook xmlns="${main}" xmlns:r="${rel}"><sheets><sheet name="Invoice Received" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels', `${head}<Relationships xmlns="${pkg}/relationships"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rel}/styles" Target="styles.xml"/></Relationships>`],
+    ['xl/styles.xml', `${head}<styleSheet xmlns="${main}"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy hh:mm:ss"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf xfId="0"/><xf xfId="0" numFmtId="164" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
+    ['xl/worksheets/sheet1.xml', `${head}<worksheet xmlns="${main}"><cols><col min="1" max="1" width="28" customWidth="1"/><col min="2" max="2" width="22" customWidth="1"/><col min="3" max="3" width="18" customWidth="1"/></cols><sheetData>${rows}</sheetData></worksheet>`]
+  ]);
+}
+
+function file() {
+  const d = new Date();
+  const name = `scan_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.xlsx`;
+  const blob = makeXlsx();
+  return new File([blob], name, { type: blob.type });
+}
+
+$('save').onclick = () => {
+  if (!items.length) return show('error', 'ยังไม่มีรายการ');
+  const f = file();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(f);
+  a.download = f.name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  show('ok', `ดาวน์โหลด ${f.name}\n${items.length} รายการ`);
+};
+
+// บางเบราว์เซอร์แชร์ไฟล์ Excel ไม่ได้ จึงแสดงปุ่มเฉพาะเครื่องที่ทำได้
+const probe = new File(['x'], 'a.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+if (navigator.canShare && navigator.canShare({ files: [probe] })) $('share').hidden = false;
+$('share').onclick = async () => {
+  if (!items.length) return show('error', 'ยังไม่มีรายการ');
+  try { await navigator.share({ files: [file()] }); }
+  catch (e) { if (e.name !== 'AbortError') show('error', 'แชร์ไม่ได้ ใช้ปุ่มดาวน์โหลดแทน'); }
+};
+
+$('clear').onclick = () => {
+  if (!items.length || !confirm(`ล้าง ${items.length} รายการ? ทำแล้วกู้คืนไม่ได้`)) return;
+  items = [];
+  persist();
+  render();
+  show('', 'พร้อมสแกน');
+};
+
+render();
+</script>
+</body>
+</html>
