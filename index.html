@@ -41,7 +41,8 @@
 
   <h3>รายการในมือถือ: <span id="count">0</span></h3>
   <button id="save">ดาวน์โหลดไฟล์ Excel</button>
-  <button id="share" hidden>แชร์ไฟล์</button>
+  <button id="share" hidden>แชร์ไฟล์ (CSV)</button>
+  <button id="copy">คัดลอกข้อมูลทั้งหมด</button>
   <ol id="list"></ol>
   <button id="clear">ล้างรายการ (หลังนำเข้าคอมแล้ว)</button>
 
@@ -248,11 +249,24 @@ function makeXlsx() {
   ]);
 }
 
-function file() {
+function fileName(ext) {
   const d = new Date();
-  const name = `scan_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.xlsx`;
+  return `scan_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}.${ext}`;
+}
+
+function file() {
   const blob = makeXlsx();
-  return new File([blob], name, { type: blob.type });
+  return new File([blob], fileName('xlsx'), { type: blob.type });
+}
+
+// ข้อความจาก QR ที่ขึ้นต้นด้วย = + - @ ต้องไม่ถูก Excel ตีความเป็นสูตร
+const safe = s => /^[=+\-@]/.test(s) ? "'" + s : s;
+const table = () => [['Invoice No.', 'Time stamp', 'Scanner'],
+  ...items.map(i => [safe(i.code), format(new Date(i.at)), safe(i.scanner)])];
+
+function makeCsv() {
+  const text = table().map(row => row.map(v => `"${v.replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  return new File(['\uFEFF' + text], fileName('csv'), { type: 'text/csv' });
 }
 
 $('save').onclick = () => {
@@ -268,13 +282,22 @@ $('save').onclick = () => {
   show('ok', `ดาวน์โหลด ${f.name}\n${items.length} รายการ`);
 };
 
-// บางเบราว์เซอร์แชร์ไฟล์ Excel ไม่ได้ จึงแสดงปุ่มเฉพาะเครื่องที่ทำได้
-const probe = new File(['x'], 'a.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-if (navigator.canShare && navigator.canShare({ files: [probe] })) $('share').hidden = false;
+// Chrome บน Android ไม่ให้หน้าเว็บแชร์ไฟล์ .xlsx จึงแชร์เป็น CSV
+if (navigator.canShare && navigator.canShare({ files: [new File(['x'], 'a.csv', { type: 'text/csv' })] })) $('share').hidden = false;
 $('share').onclick = async () => {
   if (!items.length) return show('error', 'ยังไม่มีรายการ');
-  try { await navigator.share({ files: [file()] }); }
-  catch (e) { if (e.name !== 'AbortError') show('error', 'แชร์ไม่ได้ ใช้ปุ่มดาวน์โหลดแทน'); }
+  try { await navigator.share({ files: [makeCsv()] }); }
+  catch (e) { if (e.name !== 'AbortError') show('error', 'แชร์ไม่ได้ (' + e.name + ') ใช้ปุ่มคัดลอกหรือดาวน์โหลดแทน'); }
+};
+
+$('copy').onclick = async () => {
+  if (!items.length) return show('error', 'ยังไม่มีรายการ');
+  // คั่นด้วย Tab วางใน Excel แล้วแยกคอลัมน์ให้เอง
+  const text = table().map(row => row.map(v => v.replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    show('ok', `คัดลอกแล้ว ${items.length} รายการ\nนำไปวางใน LINE, อีเมล หรือ Excel ได้เลย`);
+  } catch { show('error', 'คัดลอกไม่ได้ ใช้ปุ่มดาวน์โหลดแทน'); }
 };
 
 $('clear').onclick = () => {
