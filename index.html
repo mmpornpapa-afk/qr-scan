@@ -108,8 +108,12 @@ addEventListener('pointerdown', () => {
   if (audio && audio.state === 'suspended') audio.resume();
 });
 
-function add(code) {
-  code = code.trim();
+// QR บนเอกสาร: เลขที่|วันที่|รหัสลูกค้า|ชื่อลูกค้า เก็บเฉพาะเลขที่
+const invoiceOf = text => text.trim().split('|')[0].trim() || text.trim();
+items.forEach(i => { i.code = invoiceOf(i.code); });  // รายการที่ยิงไว้ก่อนอัปเดต
+
+function add(text) {
+  const code = invoiceOf(text);
   const old = items.find(i => i.code === code);
   if (old) {
     show('duplicate', `สแกนซ้ำ\n${code}\nเคยยิงเมื่อ ${format(new Date(old.at))}`);
